@@ -61,6 +61,7 @@ export async function POST(req: Request) {
       alerts: analysis.alerts,
       provider: analysis.provider,
       model: analysis.model,
+      fallbackReason: analysis.fallbackReason,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Clinical analysis failed.";

@@ -337,6 +337,7 @@ export default function ContinuityDashboard() {
         alerts?: SafetyAlert[];
         provider?: string;
         model?: string;
+        fallbackReason?: string;
         error?: string;
       };
       if (!res.ok) {
@@ -345,7 +346,11 @@ export default function ContinuityDashboard() {
         setClinicalOutput(data.analysis || "");
         setRecalledPreview(data.recalledMemory || "");
         setAlerts(data.alerts || []);
-        setProviderInfo(`${data.provider} (${data.model})`);
+        setProviderInfo(
+          data.fallbackReason
+            ? `${data.provider} (${data.model}) • ${data.fallbackReason}`
+            : `${data.provider} (${data.model})`
+        );
       }
     } catch {
       setErrorMsg("Network error running clinical analysis.");

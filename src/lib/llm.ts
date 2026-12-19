@@ -14,6 +14,7 @@ export interface ClinicalAnalysisResponse {
   provider: "gemini" | "openai" | "deterministic-fallback";
   model: string;
   alerts: Array<{ level: "red" | "amber"; message: string }>;
+  fallbackReason?: string;
 }
 
 function detectSafetyAlerts(
@@ -104,6 +105,21 @@ ${safeMemory}
 Be concise, structured, and clinically grounded. Do not invent facts not present in the patient notes or current input.`;
 }
 
+function dedupeLines(items: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    const cleaned = item.replace(/^[-*]\s*/, "").replace(/\s*\|\s*/g, ", ").trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
 function deterministicFallback(
   req: ClinicalAnalysisRequest,
   alerts: Array<{ level: "red" | "amber"; message: string }>
@@ -113,17 +129,26 @@ function deterministicFallback(
     .map((l) => l.trim())
     .filter(Boolean);
 
-  const allergies = lines.filter((l) => /allerg|penicillin|sulfa|rash|hives/i.test(l));
-  const meds = lines.filter(
-    (l) =>
-      !/allerg|penicillin|sulfa|rash|hives/i.test(l) &&
-      /med|metformin|lisinopril|apixaban|atorvastatin|paracetamol|mg|daily|sos/i.test(l)
+  const allergies = dedupeLines(
+    lines.filter((l) => /allerg|penicillin|sulfa|rash|hives/i.test(l))
   );
-  const tests = lines.filter(
-    (l) =>
-      !/allerg|penicillin|sulfa|rash|hives/i.test(l) &&
-      /cbc|hba1c|ecg|x-ray|test|bp|inr/i.test(l)
+  const meds = dedupeLines(
+    lines.filter(
+      (l) =>
+        !/allerg|penicillin|sulfa|rash|hives/i.test(l) &&
+        /med|metformin|lisinopril|apixaban|atorvastatin|paracetamol|mg|daily|sos/i.test(l)
+    )
   );
+  const tests = dedupeLines(
+    lines.filter(
+      (l) =>
+        !/allerg|penicillin|sulfa|rash|hives/i.test(l) &&
+        /cbc|hba1c|ecg|x-ray|test|bp|inr/i.test(l)
+    )
+  );
+
+  const formatBullets = (items: string[]) =>
+    items.length ? items.map((i) => `- ${i}`).join("\n") : "- None recalled";
 
   if (req.mode === "prescription-check") {
     const header =
@@ -144,8 +169,10 @@ function deterministicFallback(
       "",
       alertBlock,
       "",
-      `**${req.language === "bn" ? "সক্রিয় অ্যালার্জি" : "Active Allergies"}:** ${allergies.length ? allergies.join(" | ") : "None recalled"}`,
-      `**${req.language === "bn" ? "চলমান ওষুধ" : "Current Medications"}:** ${meds.length ? meds.join(" | ") : "None recalled"}`,
+      `**${req.language === "bn" ? "সক্রিয় অ্যালার্জি" : "Active Allergies"}:**`,
+      formatBullets(allergies),
+      `**${req.language === "bn" ? "চলমান ওষুধ" : "Current Medications"}:**`,
+      formatBullets(meds),
     ].join("\n");
   }
 
@@ -158,13 +185,16 @@ function deterministicFallback(
     title,
     `**${req.language === "bn" ? "বর্তমান কারণ" : "Visit Reason"}:** ${req.currentComplaintOrRx || "Routine OPD follow-up"}`,
     "",
-    `**${req.language === "bn" ? "সক্রিয় অ্যালার্জি" : "Active Allergies"}:** ${allergies.length ? allergies.join(" | ") : "None recalled"}`,
-    `**${req.language === "bn" ? "চলমান ওষুধ" : "Current Medications"}:** ${meds.length ? meds.join(" | ") : "None recalled"}`,
-    `**${req.language === "bn" ? "সাম্প্রতিক পরীক্ষা" : "Recent Tests"}:** ${tests.length ? tests.join(" | ") : "None recalled"}`,
+    `**${req.language === "bn" ? "সক্রিয় অ্যালার্জি" : "Active Allergies"}:**`,
+    formatBullets(allergies),
+    `**${req.language === "bn" ? "চলমান ওষুধ" : "Current Medications"}:**`,
+    formatBullets(meds),
+    `**${req.language === "bn" ? "সাম্প্রতিক পরীক্ষা" : "Recent Tests"}:**`,
+    formatBullets(tests),
     "",
     `**${req.language === "bn" ? "পূর্ববর্তী ভিজিট নোট" : "Past Visit Notes"}:**`,
     lines.length > 0
-      ? lines.slice(0, 6).map((l) => `- ${l}`).join("\n")
+      ? dedupeLines(lines).slice(0, 6).map((l) => `- ${l}`).join("\n")
       : "- No prior notes recalled.",
   ].join("\n");
 }
@@ -183,36 +213,56 @@ export async function generateClinicalAnalysis(
       ? `Hospital: ${req.hospitalName}\nPatient: ${req.patientName}\nVisit reason: ${req.currentComplaintOrRx}`
       : `Hospital: ${req.hospitalName}\nPatient: ${req.patientName}\nProposed Rx/Test: ${req.currentComplaintOrRx}`;
 
+  let fallbackReason: string | undefined;
+
   const geminiKey = process.env.GEMINI_API_KEY;
-  if (geminiKey) {
-    const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemPrompt }] },
-            contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-            generationConfig: { temperature: 0.2 },
-          }),
+  if (!geminiKey) {
+    fallbackReason = "GEMINI_API_KEY missing";
+  } else {
+    const candidateModels = Array.from(
+      new Set(
+        [
+          process.env.GEMINI_MODEL,
+          "gemini-3.8-flash",
+          "gemini-3.5-flash-lite",
+          "gemini-flash-latest",
+        ].filter((m): m is string => Boolean(m && m.trim()))
+      )
+    );
+
+    for (const model of candidateModels) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+              generationConfig: { temperature: 0.2 },
+            }),
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+          if (text) {
+            return { output: text, provider: "gemini", model, alerts };
+          }
+          fallbackReason = `${model}: empty response`;
+        } else {
+          const errBody = await res.text();
+          console.error(`[LLMError] Gemini (${model}) status=${res.status} body=${errBody}`);
+          fallbackReason = `${model}: HTTP ${res.status}`;
         }
-      );
-      if (res.ok) {
-        const data = (await res.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (text) {
-          return { output: text, provider: "gemini", model, alerts };
-        }
-      } else {
-        const errBody = await res.text();
-        console.error(`[LLMError] Gemini status=${res.status} body=${errBody}`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "network error";
+        console.error(`[LLMError] Gemini (${model}) failed:`, err);
+        fallbackReason = `${model}: ${msg}`;
       }
-    } catch (err) {
-      console.error("[LLMError] Gemini call failed, checking next provider:", err);
     }
   }
 
@@ -254,5 +304,6 @@ export async function generateClinicalAnalysis(
     provider: "deterministic-fallback",
     model: "clinical-fallback-v1",
     alerts,
+    fallbackReason,
   };
 }
