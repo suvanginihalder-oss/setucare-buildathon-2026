@@ -114,8 +114,16 @@ function deterministicFallback(
     .filter(Boolean);
 
   const allergies = lines.filter((l) => /allerg|penicillin|sulfa|rash|hives/i.test(l));
-  const meds = lines.filter((l) => /med|metformin|lisinopril|apixaban|atorvastatin|mg|daily/i.test(l));
-  const tests = lines.filter((l) => /cbc|hba1c|ecg|x-ray|test|bp|inr/i.test(l));
+  const meds = lines.filter(
+    (l) =>
+      !/allerg|penicillin|sulfa|rash|hives/i.test(l) &&
+      /med|metformin|lisinopril|apixaban|atorvastatin|paracetamol|mg|daily|sos/i.test(l)
+  );
+  const tests = lines.filter(
+    (l) =>
+      !/allerg|penicillin|sulfa|rash|hives/i.test(l) &&
+      /cbc|hba1c|ecg|x-ray|test|bp|inr/i.test(l)
+  );
 
   if (req.mode === "prescription-check") {
     const header =
@@ -199,6 +207,9 @@ export async function generateClinicalAnalysis(
         if (text) {
           return { output: text, provider: "gemini", model, alerts };
         }
+      } else {
+        const errBody = await res.text();
+        console.error(`[LLMError] Gemini status=${res.status} body=${errBody}`);
       }
     } catch (err) {
       console.error("[LLMError] Gemini call failed, checking next provider:", err);

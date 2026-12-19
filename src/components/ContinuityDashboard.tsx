@@ -88,6 +88,50 @@ const COPY = {
   },
 } as const;
 
+function renderInlineBold(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith("**") && part.endsWith("**")) {
+      return (
+        <strong key={i} className="font-semibold text-slate-900">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={i}>{part}</React.Fragment>;
+  });
+}
+
+function FormattedClinicalText({ text }: { text: string }) {
+  const lines = text.split("\n");
+  return (
+    <div className="space-y-1.5 text-sm leading-relaxed text-slate-800">
+      {lines.map((rawLine, idx) => {
+        const line = rawLine.trim();
+        if (!line) return <div key={idx} className="h-1" />;
+        if (/^#{1,4}\s+/.test(line)) {
+          const heading = line.replace(/^#{1,4}\s+/, "");
+          return (
+            <h4 key={idx} className="pt-1 text-sm font-bold text-slate-900">
+              {renderInlineBold(heading)}
+            </h4>
+          );
+        }
+        if (/^[-*]\s+/.test(line)) {
+          const item = line.replace(/^[-*]\s+/, "");
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-1">
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-teal-600" />
+              <span>{renderInlineBold(item)}</span>
+            </div>
+          );
+        }
+        return <p key={idx}>{renderInlineBold(line)}</p>;
+      })}
+    </div>
+  );
+}
+
 export default function ContinuityDashboard() {
   const [lang, setLang] = useState<"en" | "bn">("en");
   const t = COPY[lang];
@@ -690,9 +734,7 @@ export default function ContinuityDashboard() {
                       </span>
                     )}
                   </div>
-                  <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed text-slate-800">
-                    {clinicalOutput}
-                  </pre>
+                  <FormattedClinicalText text={clinicalOutput} />
                 </div>
 
                 <div className="rounded-xl border border-slate-200 bg-slate-900 p-5 text-slate-100 shadow-sm">
